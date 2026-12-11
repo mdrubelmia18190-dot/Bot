@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forex Signal Bot</title>
+<style>
+ body{font-family:Arial,sans-serif;background:#111;color:#eee;margin:0;padding:12px;text-align:center}
+ select,button,input{font-size:16px;padding:8px;margin:4px;border-radius:6px}
+ input{width:60%}
+ #sig{font-size:48px;font-weight:bold;padding:30px;margin:14px 0;border-radius:12px;background:#444}
+ .buy{background:#1a9c4a!important}.sell{background:#d33a2c!important}
+ table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+ td,th{border-bottom:1px solid #333;padding:4px}
+ .warn{font-size:12px;color:#f0b429;margin-top:12px}
+</style>
+</head>
+<body>
+<h2>Forex Signal Bot</h2>
+
+<div>
+ <input id="key" placeholder="Paste Twelve Data API key">
+ <button id="savekey">Save</button>
+</div>
+
+<select id="pair">
+ <option>EUR/JPY</option><option>USD/JPY</option><option>EUR/USD</option>
+ <option>GBP/USD</option><option>AUD/USD</option>
+</select>
+<select id="exp">
+ <option value="1">1 min</option><option value="3">3 min</option><option value="5">5 min</option>
+</select>
+<button id="mute">Sound: ON</button>
+
+<div id="sig">WAIT</div>
+<div id="info">Paste your API key and press Save.</div>
+
+<h3>Paper trading (fake money)</h3>
+<div id="stats"></div>
+<table><thead><tr><th>Time</th><th>Pair</th><th>Signal</th><th>Entry</th><th>Result</th></tr></thead><tbody id="hist"></tbody></table>
+
+<div class="warn">Not financial advice. No strategy guarantees profit. Binary options are very high risk. Test on a demo account only. Forex market is closed on weekends.</div>
+
+<script>
+const STAKE=10, PAYOUT=0.85;
+let muted=false, lastSig='WAIT', latest=0, timer=null;
+let apiKey='';
+try{apiKey=localStorage.getItem('fxKey')||'';}catch(e){}
+let state={balance:1000,hist:[]};
+try{state=JSON.parse(localStorage.getItem('fxState')||'{"balance":1000,"hist":[]}');}catch(e){}
+document.getElementById('key').value=apiKey;
+
+function ema(v,p){const k=2/(p+1);let e=[v[0]];for(let i=1;i<v.length;i++)e.push(v[i]*k+e[i-1]*(1-k));return e;}
+function rsi(v,p=14){let g=0,l=0;for(let i=1;i<=p;i++){const d=v[i]-v[i-1];d>=0?g+=d:l-=d;}
+ g/=p;l/=p;for(let i=p+1;i<v.length;i++){const d=v[i]-v[i-1];g=(g*(p-1)+Math.max(d,0))/p;l=(l*(p-1)+Math.max(-d,0))/p;}
+ return l===0?100:100-100/(1+g/l);}
+
+function beep(){if(muted)return;try{const c=new (window.AudioContext||window.webkitAudioContext)();
+ const o=c.createOscillator();o.frequency.value=880;o.connect(c.destination);o.start();setTimeout(()=>o.stop(),250);}catch(e){}}
+
+async function getPrices(sym){
+ const url='https://api.twelvedata.com/time_series?symbol='+encodeURIComponent(sym)+'&interval=1min&outputsize=100&apikey='+encodeURIComponent(apiKey);
+ const r=await fetch(url);
+ const d=await r.json();
+ if(d.status==='error')throw new Error(d.message||'API error');
+ return d.values.map(x=>parseFloat(x.close)).reverse();}
+
+function save(){try{localStorage.setItem('fxState',JSON.stringify(state));}catch(e){}render();}
+
+function render(){
+ const h=state.hist;const done=h.filter(x=>x.result!=='...');
+ const wins=done.filter(x=>x.result==='WIN').length;
+ const rate=done.length?(wins*100/done.length).toFixed(1):'0';
+ document.getElementById('stats').innerHTML='Fake balance: $'+state.balance.toFixed(2)+' | Signals: '+h.length+' | Win rate: '+rate+'%';
+ document.getElementById('hist').innerHTML=h.slice(-50).reverse().map(x=>'<tr><td>'+x.time+'</td><td>'+x.pair+'</td><td>'+x.sig+'</td><td>'+x.entry+'</td><td>'+x.result+'</td></tr>').join('');
+}
+
+async function tick(){
+ if(!apiKey)return;
+ const pair=document.getElementById('pair').value;
+ const expMin=parseInt(document.getElementById('exp').value);
+ try{
+  const p=await getPrices(pair);
+  if(p.length<30)throw new Error('Not enough data');
+  const e9=ema(p,9),e21=ema(p,21),n=p.length-1;
+  const r=rsi(p);
+  latest=p[n];
+  let sig='WAIT';
+  if(e9[n]>e21[n]&&r>=45&&r<=70)sig='BUY';
+  if(e9[n]<e21[n]&&r>=30&&r<=55)sig='SELL';
+  const box=document.getElementById('sig');
+  box.textContent=sig;box.className=sig==='BUY'?'buy':sig==='SELL'?'sell':'';
+  document.getElementById('info').innerHTML=pair+' Price: '+p[n]+'<br>EMA9: '+e9[n].toFixed(4)+' | EMA21: '+e21[n].toFixed(4)+' | RSI: '+r.toFixed(1);
+  if(sig!=='WAIT'&&sig!==lastSig){
+   beep();
+   const item={time:new Date().toLocaleTimeString(),pair:pair,sig:sig,entry:p[n],result:'...'};
+   state.hist.push(item);save();
+   setTimeout(()=>{
+    const exit=latest;
+    const win=(sig==='BUY'&&exit>item.entry)||(sig==='SELL'&&exit<item.entry);
+    const tie=exit===item.entry;
+    item.result=tie?'TIE':win?'WIN':'LOSS';
+    if(win)state.balance+=STAKE*PAYOUT;else if(!tie)state.balance-=STAKE;
+    save();
+   },expMin*60000);
+  }
+  lastSig=sig;
+ }catch(e){document.getElementById('info').textContent='Error: '+e.message;}
+}
+
+function start(){
+ if(timer)clearInterval(timer);
+ lastSig='WAIT';
+ tick();timer=setInterval(tick,60000);
+}
+
+document.getElementById('savekey').onclick=function(){
+ apiKey=document.getElementById('key').value.trim();
+ try{localStorage.setItem('fxKey',apiKey);}catch(e){}
+ document.getElementById('info').textContent='Loading...';
+ start();
+};
+document.getElementById('pair').onchange=function(){lastSig='WAIT';tick();};
+document.getElementById('mute').onclick=function(){muted=!muted;this.textContent='Sound: '+(muted?'OFF':'ON');};
+render();
+if(apiKey)start();
+</script>
+</body>
+</html>
